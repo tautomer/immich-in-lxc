@@ -300,19 +300,23 @@ class WorkflowTests(unittest.TestCase):
 
     def test_base_image_lookup_validates_api_metadata(self):
         sha = "a" * 40
-        dockerfile = "FROM ghcr.io/immich-app/base-server-dev:202610131110@sha256:digest AS builder"
+        dockerfile = "FROM ghcr.io/immich-app/base-server-dev:202612172100@sha256:digest AS builder"
         for filename in ("auto_build_immich.yml", "build_dependencies.yml"):
             workflow = (ROOT / ".github/workflows" / filename).read_text()
             step = workflow.split("      - name: Find base-image commit\n", 1)[1].split("      - name: Checkout base-images repo\n", 1)[0]
             code = textwrap.dedent(step.split("        run: |\n", 1)[1]).replace("${{ github.token }}", "test-token")
             self.assertIn('Authorization: Bearer', code)
             self.assertIn('curl -fsSL --retry 3', code)
-            for case, body, ref, curl_exit in (
-                ("valid", dockerfile, '{"object":{"sha":"' + sha + '"}}', "0"),
-                ("empty Dockerfile", '{"message":"API rate limit exceeded"}', '{}', "0"),
-                ("null ref", dockerfile, '{"object":{"sha":null}}', "0"),
-                ("invalid SHA", dockerfile, '{"object":{"sha":"main"}}', "0"),
-                ("HTTP error", dockerfile, '{}', "22"),
+            for case, version, tag, body, ref, curl_exit in (
+                ("v3.3.3", "v3.3.3", "202610131110", dockerfile.replace("202612172100", "202610131110"), '{"object":{"sha":"' + sha + '"}}', "0"),
+                ("v3.4.1", "v3.4.1", "202610291416", dockerfile.replace("202612172100", "202610291416"), '{"object":{"sha":"' + sha + '"}}', "0"),
+                ("valid", "v4.0.0", "202612172100", dockerfile, '{"object":{"sha":"' + sha + '"}}', "0"),
+                ("repeated base image", "v4.0.0", "202612172100", dockerfile + "\n" + dockerfile.replace("AS builder", "AS rust"), '{"object":{"sha":"' + sha + '"}}', "0"),
+                ("conflicting base images", "v4.0.0", "202612172100", dockerfile + "\n" + dockerfile.replace("202612172100", "202610131110"), '{"object":{"sha":"' + sha + '"}}', "0"),
+                ("empty Dockerfile", "v4.0.0", "202612172100", '{"message":"API rate limit exceeded"}', '{}', "0"),
+                ("null ref", "v4.0.0", "202612172100", dockerfile, '{"object":{"sha":null}}', "0"),
+                ("invalid SHA", "v4.0.0", "202612172100", dockerfile, '{"object":{"sha":"main"}}', "0"),
+                ("HTTP error", "v4.0.0", "202612172100", dockerfile, '{}', "22"),
             ):
                 with self.subTest(workflow=filename, response=case), tempfile.TemporaryDirectory(prefix="immich-api-") as directory:
                     base = Path(directory)
@@ -321,18 +325,18 @@ class WorkflowTests(unittest.TestCase):
 set -eu
 [ "$CURL_EXIT_CODE" = 0 ] || exit "$CURL_EXIT_CODE"
 case "$*" in
-    */contents/server/Dockerfile*) printf '%s\\n' "$DOCKERFILE" ;;
-    */git/refs/tags/*) printf '%s\\n' "$GIT_REF" ;;
+    *"/contents/server/Dockerfile?ref=$VERSION") printf '%s\\n' "$DOCKERFILE" ;;
+    *"/git/refs/tags/$EXPECTED_TAG") printf '%s\\n' "$GIT_REF" ;;
     *) exit 99 ;;
 esac
 """)
                     stub.chmod(0o755)
                     output = base / "github-env"
                     result = subprocess.run(["bash", "-c", code], env={**os.environ,
-                        "PATH": f"{base}:{os.environ['PATH']}", "VERSION": "v3.3.3", "GITHUB_ENV": str(output),
-                        "DOCKERFILE": body, "GIT_REF": ref, "CURL_EXIT_CODE": curl_exit}, capture_output=True, text=True)
-                    if case == "valid":
-                        self.assertEqual(result.returncode, 0, result.stderr)
+                        "PATH": f"{base}:{os.environ['PATH']}", "VERSION": version, "GITHUB_ENV": str(output),
+                        "EXPECTED_TAG": tag, "DOCKERFILE": body, "GIT_REF": ref, "CURL_EXIT_CODE": curl_exit}, capture_output=True, text=True)
+                    if case in ("v3.3.3", "v3.4.1", "valid", "repeated base image"):
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertEqual(output.read_text(), f"base_commit={sha}\n")
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
