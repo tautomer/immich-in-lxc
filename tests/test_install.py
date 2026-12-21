@@ -191,6 +191,120 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(self.bind_log.read_text().strip(), "::1\t3010")
 
 
+class ServerBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="immich-server-")
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.source = self.base / "source"
+        self.app = self.base / "app"
+        self.bin = self.base / "bin"
+        self.temp = self.base / "tmp"
+        for folder in (self.source / "server/bin", self.source / "packages/plugin-sdk",
+                       self.source / "web/build", self.source / "i18n", self.app, self.bin, self.temp):
+            folder.mkdir(parents=True)
+        (self.source / "LICENSE").write_text("license\n")
+        for name in ("get-cpus.sh", "start.sh"):
+            (self.source / "server/bin" / name).write_text(name)
+        (self.source / "server/Dockerfile").write_text(
+            "COPY --from=ghcr.io/jdx/mise:2026.12.0@sha256:digest /usr/local/bin/mise /usr/local/bin/mise\n")
+        self.log = self.base / "commands.log"
+        mise = self.base / "mise-stub"
+        mise.write_text(r'''#!/bin/bash
+set -eu
+printf 'mise\t%s\n' "$*" >> "$COMMAND_LOG"
+[ "${MISE_EXIT_CODE:-0}" = 0 ] || exit "$MISE_EXIT_CODE"
+if [ "$1" = exec ]; then
+    shift 3
+    [ "$1" = -- ]
+    shift
+    exec "$@"
+fi
+''')
+        mise.chmod(0o755)
+        curl = self.bin / "curl"
+        curl.write_text(r'''#!/bin/bash
+set -eu
+printf 'curl\t%s\n' "$*" >> "$COMMAND_LOG"
+while [ "$1" != -o ]; do shift; done
+cp "$MISE_STUB" "$2"
+''')
+        curl.chmod(0o755)
+        pnpm = self.bin / "pnpm"
+        pnpm.write_text(r'''#!/bin/bash
+set -eu
+printf 'pnpm\t%s\n' "$*" >> "$COMMAND_LOG"
+case "$*" in
+    '--filter @immich/native-core build')
+        [ "${SKIP_NATIVE_OUTPUT:-0}" = 1 ] && exit 0
+        mkdir -p "$INSTALL_DIR_src/native/crates/native_core_node/dist"
+        echo js > "$INSTALL_DIR_src/native/crates/native_core_node/dist/index.js"
+        echo types > "$INSTALL_DIR_src/native/crates/native_core_node/dist/index.d.ts"
+        ;;
+    '--filter immich --prod --no-optional deploy '* )
+        dest="${!#}"
+        mkdir -p "$dest/bin" "$dest/node_modules"
+        if [ "${NATIVE_BUILD:-0}" = 1 ]; then
+            mkdir -p "$dest/node_modules/@immich/native-core"
+        elif [ "${SKIP_SHARP:-0}" != 1 ]; then
+            mkdir -p "$dest/node_modules/sharp"
+        fi
+        ;;
+    '--filter @immich/cli --prod --no-optional deploy '* )
+        mkdir -p "${!#}/bin"
+        ;;
+esac
+''')
+        pnpm.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
+                    "INSTALL_DIR_src": str(self.source), "INSTALL_DIR_app": str(self.app),
+                    "INSTALL_DIR": str(self.base), "TMP_DIR": str(self.temp), "PROXY_NPM": "",
+                    "COMMAND_LOG": str(self.log), "MISE_STUB": str(mise)}
+
+    def run_build(self, native=False, **env):
+        if native:
+            package = self.source / "native/crates/native_core_node/package.json"
+            package.parent.mkdir(parents=True, exist_ok=True)
+            package.write_text('{}\n')
+        code = ("set -euo pipefail\n" + installer_function("build_immich_native_core") + "\n" +
+                installer_function("install_immich_web_server_pnpm") + "\ninstall_immich_web_server_pnpm")
+        return subprocess.run(["bash", "-c", code], env={**self.env, "NATIVE_BUILD": str(int(native)), **env},
+                              capture_output=True, text=True)
+
+    def test_native_build_precedes_server_and_skips_sharp(self):
+        result = self.run_build(native=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.log.read_text().splitlines()
+        self.assertTrue(any("mise-v2026.12.0-linux-x64" in cmd for cmd in commands))
+        self.assertIn("mise\tinstall --locked rust conda:nasm", commands)
+        native = commands.index("pnpm\t--filter @immich/native-core build")
+        server = commands.index("pnpm\t--filter @immich/sdk --filter @immich/plugin-sdk --filter immich build")
+        self.assertLess(native, server)
+        self.assertFalse(any("node_modules/sharp" in cmd for cmd in commands))
+
+    def test_legacy_build_still_rebuilds_sharp(self):
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.log.read_text().splitlines()
+        self.assertFalse(any(cmd.startswith(("mise\t", "curl\t")) for cmd in commands))
+        self.assertTrue(any("node_modules/sharp exec npm run build" in cmd for cmd in commands))
+
+    def test_native_build_failure_stops_server_build(self):
+        result = self.run_build(native=True, MISE_EXIT_CODE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("--filter immich build", self.log.read_text())
+
+    def test_missing_native_output_fails(self):
+        result = self.run_build(native=True, SKIP_NATIVE_OUTPUT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("--filter immich build", self.log.read_text())
+
+    def test_legacy_missing_sharp_fails(self):
+        result = self.run_build(SKIP_SHARP="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Sharp is missing", result.stderr)
+
+
 class GeodataTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="immich-geodata-")

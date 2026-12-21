@@ -562,12 +562,16 @@ jobs:
           sudo -iu immich env "PATH=$PATH" bash -c '
             set -euo pipefail;
             cd /home/immich/app;
-            if compgen -G "node_modules/.pnpm/@img+sharp-linux-x64@*" > /dev/null || compgen -G "node_modules/.pnpm/@img+sharp-libvips-linux-x64@*" > /dev/null; then
-              echo "::error::Optional prebuilt Sharp package is present in the deployed pnpm store";
-              find node_modules/.pnpm -maxdepth 1 -type d -name "@img+sharp*" -print;
-              exit 1;
-            fi;
-            node -e "const sharp=require(\"sharp\"); if (!sharp.versions || !sharp.versions.vips) throw new Error(\"Sharp did not report libvips\"); console.log({ entry: require.resolve(\"sharp\"), versions: sharp.versions })"
+            if [ -d node_modules/@immich/native-core ]; then
+              node --input-type=module -e "import { vipsVersion } from \"@immich/native-core\"; const version = vipsVersion(); if (!version) throw new Error(\"native-core did not report libvips\"); console.log({ vipsVersion: version })";
+            else
+              if compgen -G "node_modules/.pnpm/@img+sharp-linux-x64@*" > /dev/null || compgen -G "node_modules/.pnpm/@img+sharp-libvips-linux-x64@*" > /dev/null; then
+                echo "::error::Optional prebuilt Sharp package is present in the deployed pnpm store";
+                find node_modules/.pnpm -maxdepth 1 -type d -name "@img+sharp*" -print;
+                exit 1;
+              fi;
+              node -e "const sharp=require(\"sharp\"); if (!sharp.versions || !sharp.versions.vips) throw new Error(\"Sharp did not report libvips\"); console.log({ entry: require.resolve(\"sharp\"), versions: sharp.versions })";
+            fi
           '
 
       - name: Verify machine-learning runtime artifact

@@ -241,6 +241,38 @@ clone_the_repo
 # Install immich-web-server
 # -------------------
 
+# Immich 4.0+ has a workspace package backed by a Rust N-API addon. Build
+# it before the server, using the same pinned tools as upstream's Dockerfile.
+build_immich_native_core () {
+    local native_dir="$INSTALL_DIR_src/native/crates/native_core_node"
+    [ -f "$native_dir/package.json" ] || return 0
+
+    local mise_line mise_version mise_bin
+    mise_line=$(grep -im1 'ghcr.io/jdx/mise:' "$INSTALL_DIR_src/server/Dockerfile")
+    mise_version=${mise_line#*jdx/mise:}
+    mise_version=${mise_version%%@*}
+    mise_version=${mise_version%% *}
+    if [[ ! "$mise_version" =~ ^[0-9][a-zA-Z0-9._-]*$ ]]; then
+        echo "ERROR: Cannot determine the upstream mise version" >&2
+        return 1
+    fi
+    mise_bin="${TMP_DIR%/}/mise"
+    curl -fsSL --retry 3 -o "$mise_bin" \
+        "https://github.com/jdx/mise/releases/download/v${mise_version}/mise-v${mise_version}-linux-x64"
+    chmod +x "$mise_bin"
+
+    (
+        export MISE_YES=1 MISE_TRUSTED_CONFIG_PATHS="$INSTALL_DIR_src"
+        export MISE_EXEC_AUTO_INSTALL=0 MISE_DISABLE_TOOLS="node,pnpm"
+        export PATH="$(dirname "$mise_bin"):$PATH"
+        cd "$INSTALL_DIR_src/native"
+        "$mise_bin" install --locked rust conda:nasm
+        "$mise_bin" exec rust conda:nasm -- pnpm --filter @immich/native-core build
+    )
+    test -s "$native_dir/dist/index.js"
+    test -s "$native_dir/dist/index.d.ts"
+}
+
 install_immich_web_server_pnpm () {
     cd $INSTALL_DIR_src
 
@@ -254,6 +286,7 @@ install_immich_web_server_pnpm () {
     # Install dependencies. Sharp is rebuilt only after deployment so the
     # packaged runtime cannot fall back to its optional prebuilt libvips bundle.
     pnpm install --frozen-lockfile
+    build_immich_native_core
 
     # Newer immich releases (3.0+) split out the @immich/plugin-sdk workspace
     # package, which the server imports and must be built first. plugin-sdk
@@ -266,10 +299,15 @@ install_immich_web_server_pnpm () {
     else
         pnpm --filter immich build
     fi
-    # Build and deploy the server component without optional prebuilt native
-    # packages, then compile Sharp in the deployed tree against global libvips.
+    # Older releases use Sharp; 4.0+ uses the native-core addon instead.
+    # Keep optional prebuilt libraries out of the deployed runtime.
     pnpm --filter immich --prod --no-optional deploy $INSTALL_DIR_app
-    SHARP_FORCE_GLOBAL_LIBVIPS=true pnpm --config.verify-deps-before-run=false --dir $INSTALL_DIR_app/node_modules/sharp exec npm run build
+    if [ -d "$INSTALL_DIR_app/node_modules/sharp" ]; then
+        SHARP_FORCE_GLOBAL_LIBVIPS=true pnpm --config.verify-deps-before-run=false --dir "$INSTALL_DIR_app/node_modules/sharp" exec npm run build
+    elif [ ! -f "$INSTALL_DIR_src/native/crates/native_core_node/package.json" ]; then
+        echo "ERROR: Sharp is missing from the deployed server" >&2
+        return 1
+    fi
 
     cd $INSTALL_DIR_src
     pnpm --filter @immich/sdk --filter immich-web build
