@@ -213,6 +213,7 @@ class ServerBuildTests(unittest.TestCase):
         mise.write_text(r'''#!/bin/bash
 set -eu
 printf 'mise\t%s\n' "$*" >> "$COMMAND_LOG"
+[ "${MISE_ENV:-}" = immich-in-lxc ] || { echo "unexpected mise environment" >&2; exit 1; }
 [ "${MISE_EXIT_CODE:-0}" = 0 ] || exit "$MISE_EXIT_CODE"
 if [ "$1" = exec ]; then
     shift 3

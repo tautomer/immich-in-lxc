@@ -263,6 +263,9 @@ build_immich_native_core () {
 
     (
         export MISE_YES=1 MISE_TRUSTED_CONFIG_PATHS="$INSTALL_DIR_src"
+        # Upstream defaults to its dev environment, which expects conda
+        # libvips and other libraries instead of our system-built libraries.
+        export MISE_ENV=immich-in-lxc
         export MISE_EXEC_AUTO_INSTALL=0 MISE_DISABLE_TOOLS="node,pnpm"
         export PATH="$(dirname "$mise_bin"):$PATH"
         cd "$INSTALL_DIR_src/native"
