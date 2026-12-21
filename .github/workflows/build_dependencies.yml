@@ -61,12 +61,14 @@ jobs:
         run: |
           set -euo pipefail
           IMMICH_VERSION=$VERSION
+          # The same base image can be used by multiple Dockerfile stages.
+          # Deduplicate identical tags; validation below rejects conflicting tags.
           BASE_IMAGE_TAG=$(curl -fsSL --retry 3 \
             -H "Authorization: Bearer ${{ github.token }}" \
             -H "Accept: application/vnd.github.v3.raw" \
             "https://api.github.com/repos/immich-app/immich/contents/server/Dockerfile?ref=${IMMICH_VERSION}" | \
             grep 'FROM ghcr.io/immich-app/base-server-dev:' | \
-            awk -F'[:@]' '{print $2}')
+            awk -F'[:@]' '{print $2}' | sort -u)
           if [[ ! "$BASE_IMAGE_TAG" =~ ^[a-zA-Z0-9._-]+$ ]]; then
             echo "::error::Invalid base image tag for $IMMICH_VERSION: $BASE_IMAGE_TAG"
             exit 1

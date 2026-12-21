@@ -166,12 +166,14 @@ jobs:
         run: |
           set -euo pipefail
           IMMICH_VERSION=$VERSION
+          # The same base image can be used by multiple Dockerfile stages.
+          # Deduplicate identical tags; validation below rejects conflicting tags.
           BASE_IMAGE_TAG=$(curl -fsSL --retry 3 \
             -H "Authorization: Bearer ${{ github.token }}" \
             -H "Accept: application/vnd.github.v3.raw" \
             "https://api.github.com/repos/immich-app/immich/contents/server/Dockerfile?ref=${IMMICH_VERSION}" | \
             grep 'FROM ghcr.io/immich-app/base-server-dev:' | \
-            awk -F'[:@]' '{print $2}')
+            awk -F'[:@]' '{print $2}' | sort -u)
           if [[ ! "$BASE_IMAGE_TAG" =~ ^[a-zA-Z0-9._-]+$ ]]; then
             echo "::error::Invalid base image tag for $IMMICH_VERSION: $BASE_IMAGE_TAG"
             exit 1
@@ -560,12 +562,16 @@ jobs:
           sudo -iu immich env "PATH=$PATH" bash -c '
             set -euo pipefail;
             cd /home/immich/app;
-            if compgen -G "node_modules/.pnpm/@img+sharp-linux-x64@*" > /dev/null || compgen -G "node_modules/.pnpm/@img+sharp-libvips-linux-x64@*" > /dev/null; then
-              echo "::error::Optional prebuilt Sharp package is present in the deployed pnpm store";
-              find node_modules/.pnpm -maxdepth 1 -type d -name "@img+sharp*" -print;
-              exit 1;
-            fi;
-            node -e "const sharp=require(\"sharp\"); if (!sharp.versions || !sharp.versions.vips) throw new Error(\"Sharp did not report libvips\"); console.log({ entry: require.resolve(\"sharp\"), versions: sharp.versions })"
+            if [ -d node_modules/@immich/native-core ]; then
+              node --input-type=module -e "import { vipsVersion } from \"@immich/native-core\"; const version = vipsVersion(); if (!version) throw new Error(\"native-core did not report libvips\"); console.log({ vipsVersion: version })";
+            else
+              if compgen -G "node_modules/.pnpm/@img+sharp-linux-x64@*" > /dev/null || compgen -G "node_modules/.pnpm/@img+sharp-libvips-linux-x64@*" > /dev/null; then
+                echo "::error::Optional prebuilt Sharp package is present in the deployed pnpm store";
+                find node_modules/.pnpm -maxdepth 1 -type d -name "@img+sharp*" -print;
+                exit 1;
+              fi;
+              node -e "const sharp=require(\"sharp\"); if (!sharp.versions || !sharp.versions.vips) throw new Error(\"Sharp did not report libvips\"); console.log({ entry: require.resolve(\"sharp\"), versions: sharp.versions })";
+            fi
           '
 
       - name: Verify machine-learning runtime artifact
